@@ -44,6 +44,19 @@ export default function App() {
   const [copiedType, setCopiedType] = useState<string | null>(null); // 'all', 'keep', 'end'
   const [bookmarks, setBookmarks] = useState<Array<{ id: string; key: string; index: number; customText?: string }>>([]);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+
+  // API Key & Gemini State
+  const [apiKey, setApiKey] = useState<string>(() => {
+    return localStorage.getItem("user_gemini_api_key") || "";
+  });
+  const [isApiKeySaved, setIsApiKeySaved] = useState<boolean>(() => {
+    return !!localStorage.getItem("user_gemini_api_key");
+  });
+  const [aiCustomContext, setAiCustomContext] = useState<string>("");
+  const [aiStylePreference, setAiStylePreference] = useState<string>("emp-first");
+  const [aiOptimizeResult, setAiOptimizeResult] = useState<{ keep: string; end: string } | null>(null);
+  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   
   // Audio Speech synthesis reference
   const synthRef = useRef<SpeechSynthesis | null>(null);
@@ -67,6 +80,101 @@ export default function App() {
   const saveBookmarksToLocalStorage = (newBookmarks: typeof bookmarks) => {
     setBookmarks(newBookmarks);
     localStorage.setItem("recruiter_bookmarks", JSON.stringify(newBookmarks));
+  };
+
+  const handleAiGenerate = async (mode: "optimize" | "custom_scen") => {
+    setIsAiLoading(true);
+    setAiError(null);
+    try {
+      let prompt = "";
+      if (mode === "optimize") {
+        prompt = `請協助優化與潤飾以下現有的人資婉拒候選人應對話術範本。
+當前採用的話術情境原本是：【${scenario.name}】（風格為：${currentTemplate.style}）
+
+原本第 1 部曲（嘗試挽回）：
+"""
+${processedKeep}
+"""
+
+原本第 2 部曲（和氣收尾）：
+"""
+${processedEnd}
+"""
+
+${aiCustomContext ? `使用者的具體微調重點/候選人目前真實底細：\n"${aiCustomContext}"` : ""}
+請基於上述原本內容與微調重點，使用 Gemini 生成「更具信服力、具有極高情商與同理心、專業 HR 與公關口吻」的全新應對範例，包含第 1 部曲與第 2 部曲。
+
+【輸出規則】
+必須以 JSON 格式返回，不可包含任何 \`\`\`json 或 markdown 標籤，純文字 JSON 格式。包含 "keep" 與 "end" 兩個 key。
+例如：
+{
+  "keep": "優化後的嘗試挽回話術",
+  "end": "優化後的和氣結束話術"
+}`;
+      } else {
+        prompt = `求職者提出以下非預期婉拒或個別原因：
+"${aiCustomContext || "已有其他 Offer 決定不來"}"
+
+希望的生成風格傾向：${
+          aiStylePreference === "emp-first" ? "高情商暖心、具備高度同理心" :
+          aiStylePreference === "humor" ? "親切溫馨、帶有適當幽默感與溫度" :
+          "成熟大器、彰顯誠摯厚道的雇主聲譽"
+        }
+
+請利用此情境生成一套高情商的第 1 部曲（嘗試挽回話術，幫助 HR 分析優勢、拋出後續機會、不給壓力）與第 2 部曲（和氣收尾與留存人才庫話術，即使婉拒也留下極好的印象）。
+
+【輸出規則】
+必須以 JSON 格式返回，不可包含任何 \`\`\`json 或 markdown 標籤，並包含 "keep" 與 "end" 兩個 key。
+例如：
+{
+  "keep": "生成的嘗試挽回話術",
+  "end": "生成的和氣結束話術"
+}`;
+      }
+
+      const res = await fetch("/api/gemini/generate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prompt: prompt,
+          userApiKey: apiKey,
+          systemInstruction: "你是一位精通微言大義、具有二十年世界頂尖科技與新創招募經驗的繁體中文資深企業人資長 (CHRO)。文字精練、不卑不亢、真誠溫暖具高度商業說服力。你只會返回完美的 JSON 字串且絕不回覆任何其他引導性文字。確保輸出的 JSON 格式符合：{\"keep\": \"字串\", \"end\": \"字串\"}"
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || "生成失敗");
+      }
+
+      const data = await res.json();
+      let text = data.text.trim();
+      
+      // Sanitization step for markdown block wrappers
+      if (text.startsWith("```json")) {
+        text = text.replace(/^```json\s*/i, "");
+      } else if (text.startsWith("```")) {
+        text = text.replace(/^```\s*/, "");
+      }
+      if (text.endsWith("```")) {
+        text = text.replace(/\s*```$/, "");
+      }
+      text = text.trim();
+
+      const parsed = JSON.parse(text);
+      if (parsed.keep && parsed.end) {
+        setAiOptimizeResult(parsed);
+      } else {
+        throw new Error("模型返回的欄位不正確，請再試一次。");
+      }
+    } catch (err: any) {
+      console.error(err);
+      setAiError(err.message || "發生未知錯誤");
+    } finally {
+      setIsAiLoading(false);
+    }
   };
 
   // Helper selectors
@@ -590,6 +698,132 @@ ${processedEnd}
         
         {/* Left Control Panel */}
         <section className="lg:col-span-5 flex flex-col gap-5">
+          {/* Key & AI Premium Section */}
+          <div className="bg-gradient-to-tr from-indigo-50/40 via-white to-indigo-50/10 rounded-3xl border border-indigo-150/80 shadow-xs p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                Gemini AI 智慧面試官顧問
+              </h2>
+              <span className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full border border-indigo-200">
+                Premium AI
+              </span>
+            </div>
+            
+            <p className="text-xs text-slate-500 mb-4 leading-relaxed">
+              輸入您的個人 <strong>Gemini API 金鑰</strong>，即可解鎖「AI 智慧話術優化」與「個性化非預期拒絕對策生成」功能。
+            </p>
+
+            {/* API Key box input */}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1.5 flex items-center justify-between">
+                  <span>🔑 您的 Gemini API 金鑰 (儲存於本機安全無虞)</span>
+                  {isApiKeySaved ? (
+                    <span className="text-emerald-650 font-medium flex items-center gap-0.5">
+                      <Check className="w-3 h-3 text-emerald-600" /> 已儲存
+                    </span>
+                  ) : (
+                    <span className="text-slate-400 font-normal">尚未設定</span>
+                  )}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value);
+                      setIsApiKeySaved(false);
+                    }}
+                    placeholder="請輸入 AI Studio 獲取的 API Key (AI_...)"
+                    className="flex-1 bg-white border border-slate-250 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-650 transition"
+                  />
+                  <button
+                    onClick={() => {
+                      if (apiKey.trim()) {
+                        localStorage.setItem("user_gemini_api_key", apiKey.trim());
+                        setIsApiKeySaved(true);
+                      } else {
+                        localStorage.removeItem("user_gemini_api_key");
+                        setIsApiKeySaved(false);
+                      }
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer transition ${
+                      isApiKeySaved 
+                        ? "bg-slate-100 hover:bg-slate-200 text-slate-700" 
+                        : "bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
+                    }`}
+                  >
+                    {isApiKeySaved ? "儲存成功" : "儲存設定"}
+                  </button>
+                </div>
+              </div>
+
+              {/* Collapsible interactive AI generator form */}
+              <div className="border-t border-slate-100 pt-3.5 mt-2 space-y-3">
+                <div className="bg-slate-50/55 rounded-xl p-3 border border-slate-100 space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5 flex items-center gap-1">
+                      💡 候選人具體底細 / 要微調的非預期原因
+                    </label>
+                    <textarea
+                      value={aiCustomContext}
+                      onChange={(e) => setAiCustomContext(e.target.value)}
+                      placeholder="例如：他要去台積電、覺得新創不夠穩、或是想要混合辦公..."
+                      className="w-full bg-white border border-slate-250 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-600 transition"
+                      rows={2}
+                    />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">對策風格</label>
+                      <select
+                        value={aiStylePreference}
+                        onChange={(e) => setAiStylePreference(e.target.value)}
+                        className="w-full bg-white border border-slate-250 rounded-xl px-2 py-1.5 text-xs text-slate-700 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                      >
+                        <option value="emp-first">高同理心暖度款</option>
+                        <option value="humor">幽默親和對等款</option>
+                        <option value="high-profile">大氣格局雇主款</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-end gap-1">
+                      <button
+                        onClick={() => handleAiGenerate("optimize")}
+                        disabled={isAiLoading}
+                        className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-2 py-2 rounded-xl transition cursor-pointer disabled:opacity-50"
+                      >
+                        優化目前範本
+                      </button>
+                      <button
+                        onClick={() => handleAiGenerate("custom_scen")}
+                        disabled={isAiLoading}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold px-2 py-2 rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                      >
+                        全新生成對策
+                      </button>
+                    </div>
+                  </div>
+                  
+                  {isAiLoading && (
+                    <div className="text-center py-2">
+                      <div className="inline-block animate-spin rounded-full h-4 w-4 border-2 border-indigo-600 border-t-transparent" />
+                      <span className="text-[10px] text-slate-500 ml-2 font-medium animate-pulse">Gemini 正在撰寫高情商策略...</span>
+                    </div>
+                  )}
+
+                  {aiError && (
+                    <div className="text-[10px] text-red-500 bg-red-50 rounded-lg p-2 border border-red-100 leading-normal">
+                      ⚠ {aiError}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="bg-white rounded-3xl border border-slate-200/60 shadow-xs p-6">
             <h2 className="text-base font-bold text-slate-950 mb-3.5 flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-indigo-600"></span>
@@ -692,6 +926,110 @@ ${processedEnd}
 
         {/* Right Output Panel */}
         <section className="lg:col-span-7 flex flex-col gap-5">
+          {/* AI Generated Strategy Box */}
+          <AnimatePresence>
+            {aiOptimizeResult && (
+              <motion.div
+                initial={{ opacity: 0, y: -20 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="bg-radial from-indigo-50/75 via-white to-white border-2 border-indigo-200 rounded-3xl p-6 md:p-8 shadow-md relative overflow-hidden"
+              >
+                <div className="absolute right-0 top-0 bg-indigo-600 text-white text-[10px] font-extrabold px-3 py-1.5 rounded-bl-2xl shadow-xs tracking-wider flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 animate-spin" />
+                  GEMINI AI 智慧招募策略
+                </div>
+                
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-indigo-100 pb-4 mb-5">
+                  <div>
+                    <h3 className="text-base font-extrabold text-indigo-950">
+                      ✨ 特化定製拒絕對策
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      基於個別痛點修飾，提供具備強力說服與圓融退場兼備的精準話術
+                    </p>
+                  </div>
+                  
+                  <div className="flex gap-1.5 self-start sm:self-center">
+                    <button
+                      onClick={() => {
+                        const fullText = `【 Gemini AI 獨家優化應對方案 】\n\n▶ (嘗試挽回)：\n${aiOptimizeResult.keep}\n\n▶ (和氣結尾)：\n${aiOptimizeResult.end}`;
+                        copyToClipboard(fullText, "all");
+                      }}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2 px-3.5 rounded-xl flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> 複製 AI 全文
+                    </button>
+                    <button
+                      onClick={() => setAiOptimizeResult(null)}
+                      className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold py-2 px-3 rounded-xl transition-colors cursor-pointer"
+                    >
+                      關閉結果
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-5">
+                  {/* AI First Part: Keep */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-lg border border-indigo-200 shadow-2xs">
+                        第一部曲：嘗試挽回極致話術
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => handleSpeak(aiOptimizeResult.keep)}
+                          title="播放 AI 挽回語音"
+                          className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => copyToClipboard(aiOptimizeResult.keep, "keep")}
+                          title="複製話術"
+                          className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="bg-slate-50/50 text-slate-800 p-5 rounded-2xl border border-slate-100 text-sm leading-relaxed relative sm:text-base selection:bg-indigo-100">
+                      {aiOptimizeResult.keep}
+                    </div>
+                  </div>
+
+                  {/* AI Second Part: End */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-lg border border-indigo-200 shadow-2xs">
+                        第二部曲：和氣收尾與留用儲備人才
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => handleSpeak(aiOptimizeResult.end)}
+                          title="播放 AI 結束語音"
+                          className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => copyToClipboard(aiOptimizeResult.end, "end")}
+                          title="複製話術"
+                          className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="bg-slate-50/50 text-slate-800 p-5 rounded-2xl border border-slate-100 text-sm leading-relaxed relative sm:text-base selection:bg-indigo-100">
+                      {aiOptimizeResult.end}
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           <div className="bg-white rounded-3xl border border-slate-200/60 shadow-xs p-6 md:p-8 flex flex-col justify-between min-h-[550px]">
             <div>
               <div className="flex items-center justify-between border-b border-slate-100 pb-5 mb-5">
