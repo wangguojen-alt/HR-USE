@@ -1,0 +1,6 @@
+{
+  "name": "婉拒應對話術產生器",
+  "description": "求職者婉拒應對指南與高情商招募話術產生器，提供多種常見情境以及自訂選項，協助招募人員靈活應對、留下好印象。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
